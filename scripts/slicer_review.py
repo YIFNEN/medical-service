@@ -106,6 +106,9 @@ def export_review(manifest, volume, markup_nodes, output, segmentation=None, eva
             measurement_id = 'measurement-' + uuid.uuid4().hex
             node.SetAttribute('Medic.MeasurementID', measurement_id)
         metadata = json.loads(node.GetAttribute('Medic.Metadata') or '{}')
+        provenance = node.GetAttribute('Medic.LandmarkProvenance')
+        if provenance:
+            metadata['llm_provenance'] = json.loads(provenance)
         annotation = dict(measurement_id=measurement_id, name=node.GetName(), metadata=metadata)
         points = []
         for i in range(node.GetNumberOfControlPoints()):

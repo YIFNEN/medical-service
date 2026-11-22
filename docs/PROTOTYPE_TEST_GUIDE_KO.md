@@ -232,6 +232,52 @@ $ReviewPath = Read-Host 'Slicer가 출력한 review.json 절대 경로'
 
 ## 7. 두 시점 수동 지표 비교
 
+### LLM 기준점 후보를 먼저 표시하기
+
+M5에서 단면과 두 점을 찾기 어려우면, 등록·사례 연결을 마친 CT에서 후보를 요청할 수 있다.
+다음 준비 명령은 로컬에서 시상면 3장과 관상면 1장, 전송 지시문과 승인 해시를 만든다.
+자동 단면 선택은 상부 단면의 고밀도 픽셀 중앙값과 좌우 8 mm 간격을 이용한 후보 탐색이다.
+해부학적 중앙 단면을 확정한 상태는 아니며, 모델은 단면이나 경계가 모호하면 `ABSTAIN`을 반환한다.
+현재 환자 좌표축에 정렬된 비압축 CT를 지원하고 경사진 시리즈는 이유를 반환한다.
+
+```powershell
+$CandidateInput = (& $Python -X utf8 -m medic dicom prepare-landmarks --manifest $Inspection.path `
+  --series $Series.series_uid --case $Case --store $Store) | ConvertFrom-Json
+$CandidateInput.preview_path
+$CandidateInput.input_sha256
+```
+
+미리보기 네 장에서 개인 식별 문자와 이미지 범위, 방향, 지시문을 확인한다. 새 입력 묶음의 전송을 승인받은 뒤 실행한다.
+OpenAI Codex 모델은 `gpt-6.1-sol`, 한도는 묶음당 1회다. PNG·익명 번호와 고정 지시문만 첨부한다.
+검사 식별자·원본 DICOM·환산 행렬은 로컬에서 원본 연결과 계산에 사용한다.
+
+```powershell
+$Candidate = (& $Python -X utf8 -m medic dicom analyze-landmarks --input $CandidateInput.path `
+  --input-sha256 $CandidateInput.input_sha256 --reviewer $Reviewer --codex-calls 1 `
+  --approve-transmission --store $Store) | ConvertFrom-Json
+```
+
+응답이 `CANDIDATE`이면 후보 두 점과 로컬 거리 계산을 저장한다. `ABSTAIN`이면 이유를 저장하며 점을 표시하지 않는다.
+같은 성공 입력의 재개는 완료 응답을 재사용한다. 실패한 시도도 1회 한도에 포함한다.
+상한 도달 뒤 같은 묶음을 다시 준비해도 호출 한도가 초기화되지 않는다. 새 입력은 다시 검수·승인한다.
+
+```powershell
+& $Python -X utf8 -m medic dicom launch-landmarks --candidate $Candidate.path `
+  --slicer $Slicer --launch --store $Store
+```
+
+Slicer에는 잠긴 노란 선과 한국어 검수 창이 열린다. 원본에서 두 점을 확인하고 필요하면 잠금을 풀어 수정한다.
+두 기준점 정의·단면·검수자·확인란을 채워 내보내면 원래 모델 좌표와 승인·수정 상태가 함께 저장된다.
+검수자는 자신이 확인한 범위만 기록한다. 좌우·촬영 조건 미확인은 `UNKNOWN`을 유지한다.
+보류 버튼은 검수 파일을 만들지 않는다. 일반 Markups 내보내기를 사용해도 미검수 모델 후보는 가져오기에서 거부된다.
+표시된 경로를 6절의 `dicom import-review`에 전달하고, `--reviewer`에는 내보낼 때 기록한 같은 별칭을 사용한다.
+같은 시리즈의 수정 가져오기는 기존 `--replaces-review-id`와 사유를 지정한다.
+M6에는 가져와 검수한 계측 ID를 명시적으로 선택한다.
+
+`dicom inspect-landmarks --candidate PATH --store STORE`는 원본·입력·완료 원장과 후보 좌표를 다시 대조하는 로컬 명령이다.
+Slicer는 이 검사를 MEDIC을 실행한 Python으로 수행해 Slicer Python의 추가 모델 패키지 설치 없이 검수한다.
+이미 저장한 일회성 실험 묶음은 당시 상태로 읽어 대조하고, 새 실행에 자동 전송 승인으로 적용하지 않는다.
+
 ```powershell
 & $Python -X utf8 -m medic dicom compare-measurements --case $Case --before-review BEFORE_REVIEW_ID --before-measurement BEFORE_MEASUREMENT_ID --after-review AFTER_REVIEW_ID --after-measurement AFTER_MEASUREMENT_ID --store $Store
 ```

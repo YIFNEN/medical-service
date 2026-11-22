@@ -11,6 +11,8 @@ from .ledger import AppendOnlyJsonlLedger
 
 
 def register(dicom):
+    from .landmark_cli import register as register_landmarks
+    register_landmarks(dicom)
     launch = dicom.add_parser('launch-review')
     launch.add_argument('--manifest', type=Path, required=True)
     launch.add_argument('--series', required=True)

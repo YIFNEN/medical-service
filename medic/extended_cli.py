@@ -162,6 +162,10 @@ def register(subparsers):
 
 
 def execute(args):
+    from .landmark_cli import execute as execute_landmarks
+    handled = execute_landmarks(args)
+    if handled is not None:
+        return handled
     from .image_pilot import execute as execute_image_pilot
     handled = execute_image_pilot(args)
     if handled is not None:
@@ -260,6 +264,8 @@ def execute(args):
         review_bytes = args.review.read_bytes()
         review = json.loads(review_bytes.decode('utf-8'))
         binding_id = source_binding(ledger, args.case, review, manifest_hash)
+        from .landmarks import validate_review
+        validate_review(root, args.case, review, args.reviewer.strip())
         result = import_review(review, manifest, review_dir=args.review.parent)
         result.update(reviewer=args.reviewer.strip(), review_status=args.review_status,
                       review_status_provenance='USER_DECLARED_NOT_CREDENTIAL_VERIFIED')
