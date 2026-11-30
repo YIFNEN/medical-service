@@ -261,22 +261,37 @@ $Candidate = (& $Python -X utf8 -m medic dicom analyze-landmarks --input $Candid
 같은 성공 입력의 재개는 완료 응답을 재사용한다. 실패한 시도도 1회 한도에 포함한다.
 상한 도달 뒤 같은 묶음을 다시 준비해도 호출 한도가 초기화되지 않는다. 새 입력은 다시 검수·승인한다.
 
+#### 기존 일회성 실험 후보 복구
+
+초기 일회성 실험의 v1 묶음은 저장된 응답에서 검수 후보를 복구할 수 있다. `$Legacy`에는 기존 실험 디렉터리, `$ApprovedHash`에는 당시 승인 기록에서 확인한 범위 해시를 넣는다. `$LocalMapping`에는 같은 등록 CT와 사례로 `prepare-landmarks`가 만든 `$CandidateInput.path`를 넣는다. 이 파일은 원본과 좌표의 연결에 사용한다.
+
+```powershell
+$Candidate = (& $Python -X utf8 -m medic dicom recover-landmarks --legacy-dir $Legacy `
+  --legacy-scope-sha256 $ApprovedHash --input $LocalMapping --store $Store) | ConvertFrom-Json
+$Candidate.path
+```
+
+성공 출력에서 `status`가 `UNREVIEWED_LLM_CANDIDATE`, `external_calls`가 `0`인지 확인한다. 당시 승인·응답과 현재 원본 연결, PNG, 좌표와 거리가 모두 일치해야 한다. 같은 입력으로 다시 실행하면 같은 후보 경로를 돌려준다. 기존 실험 기록과 승인 범위는 별도로 보존한다. 새 모델 호출에는 새 전송 승인이 필요하다.
+
+#### Slicer에서 후보 검수
+
+검수자는 6절의 `launch-review`로 같은 CT 원본을 먼저 열어, 판독문과 후보선을 보지 않은 상태에서 의도한 관절면과 앞뒤 뼈 경계를 확인한다. 그다음 아래 명령으로 후보선을 열어 대조한다.
+
 ```powershell
 & $Python -X utf8 -m medic dicom launch-landmarks --candidate $Candidate.path `
   --slicer $Slicer --launch --store $Store
 ```
 
-Slicer에는 잠긴 노란 선과 한국어 검수 창이 열린다. 원본에서 두 점을 확인하고 필요하면 잠금을 풀어 수정한다.
-두 기준점 정의·단면·검수자·확인란을 채워 내보내면 원래 모델 좌표와 승인·수정 상태가 함께 저장된다.
+Slicer에는 잠긴 노란 선과 한국어 검수 창이 열린다. 두 점이 맞으면 승인하고, 다르면 잠금을 풀고 수정한다.
+두 기준점의 정의, 단면과 위치 기준, 검수자, 확인란을 채워 내보내면 원래 모델 좌표와 최종 좌표, 승인·수정 상태가 함께 저장된다.
 검수자는 자신이 확인한 범위만 기록한다. 좌우·촬영 조건 미확인은 `UNKNOWN`을 유지한다.
-보류 버튼은 검수 파일을 만들지 않는다. 일반 Markups 내보내기를 사용해도 미검수 모델 후보는 가져오기에서 거부된다.
+기준점을 판단하기 어려우면 보류한다. 보류 버튼은 검수 파일을 만들지 않는다. 일반 Markups 내보내기를 사용해도 미검수 모델 후보는 가져오기에서 거부된다.
 표시된 경로를 6절의 `dicom import-review`에 전달하고, `--reviewer`에는 내보낼 때 기록한 같은 별칭을 사용한다.
 같은 시리즈의 수정 가져오기는 기존 `--replaces-review-id`와 사유를 지정한다.
 M6에는 가져와 검수한 계측 ID를 명시적으로 선택한다.
 
 `dicom inspect-landmarks --candidate PATH --store STORE`는 원본·입력·완료 원장과 후보 좌표를 다시 대조하는 로컬 명령이다.
 Slicer는 이 검사를 MEDIC을 실행한 Python으로 수행해 Slicer Python의 추가 모델 패키지 설치 없이 검수한다.
-이미 저장한 일회성 실험 묶음은 당시 상태로 읽어 대조하고, 새 실행에 자동 전송 승인으로 적용하지 않는다.
 
 ```powershell
 & $Python -X utf8 -m medic dicom compare-measurements --case $Case --before-review BEFORE_REVIEW_ID --before-measurement BEFORE_MEASUREMENT_ID --after-review AFTER_REVIEW_ID --after-measurement AFTER_MEASUREMENT_ID --store $Store
@@ -452,33 +467,28 @@ $DecisionBudget = [double](Read-Host '별도로 승인한 판단 예산 USD')
 ## 9. 의견 가림·봉인·사후 비교
 
 입력 분류를 완료하고 blind-review.json의 질문·개인 조건 항목·영상 review ID를 실제 검수한 값으로 설정한다.
+실자료 M6 시험은 원본 픽셀에서 독립 검수한 직접 관찰과 검수 뒤 가져온 계측을 각각 하나 이상 확보한 뒤 진행한다. 관찰은 8절의 `dicom review-pilot`로 등록하고 사례 입력에서 `observation`으로 분류한다. 사용할 계측의 영상 review ID는 가림 승인 파일에 명시한다.
 기존 사례 질문이 판독문이나 가림 대상 사실을 참조하면 가림 승인 JSON에 `"include_case_questions": false`를 설정하고,
 별도로 검수한 중립 질문을 `--question`으로 전달한다. `questions_reviewed`를 `true`로 설정하기 전에 질문과 계측의 자유 입력 메타데이터까지 검토한다.
 기존 사례 질문과 완료 보고서는 보존된다. 철회되거나 현재 검수 목록에 없는 영상 review ID는 실행 전에 거부한다.
+기관 제약·의료진 권고·전언·과거 AI 결론을 본인 경험이나 관찰로 재분류하지 않는다.
 
-`$BlindReview`에 실제 검수한 승인 파일 경로를, `$NeutralQuestion`에 검수한 중립 질문을 지정한다.
-이 설정으로 외부 호출 전에 보이는 사례 입력을 로컬에서 확인할 수 있다.
+`$BlindReview`에는 `tests/fixtures/prototype/blind-review.json`을 참고해 로컬에서 만든 검수 파일 경로를, `$NeutralQuestion`에는 검수한 중립 질문을 지정한다. 새 질문이나 자료에는 새 실행 ID를 사용한다.
+실행에 사용할 설정으로 미리보기와 견적을 확인한다.
 
 ```powershell
-& $Python -X utf8 -m medic deliberate $Case --mode clinician-blind --blind-review $BlindReview `
-  --preview-blind --question $NeutralQuestion --store $Store
+$BlindArgs = @('deliberate', $Case, '--backend', 'codex', '--preset', 'pilot',
+  '--mode', 'clinician-blind', '--blind-review', $BlindReview, '--question', $NeutralQuestion,
+  '--run-id', 'blind-001', '--store', $Store)
+& $Python -X utf8 -m medic @BlindArgs --preview-blind
 ```
 
 `path`의 JSON은 가림 적용 후 사례 입력과 질문을 담는다. `input_sha256`은 같은 파일의 해시다.
-`visible_fact_count`, `measurement_count`, `withheld_fact_count`, `paid_calls_made: 0`을 확인한다.
-검수한 입력으로 전송을 승인할 때 실행 명령에 `--expected-blind-input-sha256`와 확인한 해시를 함께 지정하면 입력 변경을 호출 전에 차단한다.
-가림 미리보기에는 외부 호출 뒤 생성될 검색식이나 문헌 결과가 포함되지 않는다. 검색식은 별도 검수한다.
-기관 제약·의료진 권고·전언·과거 AI 결론을 본인 경험이나 관찰로 재분류하지 않는다.
-
-```powershell
-$BlindReview = Join-Path $Store 'blind-review.json'
-Copy-Item tests\fixtures\prototype\blind-review.json $BlindReview
-# 로컬에서 검수·수정. 새 질문/자료면 새 run ID 사용
-& $Python -X utf8 -m medic deliberate $Case --preset pilot --mode clinician-blind --blind-review $BlindReview --run-id blind-001 --store $Store
-```
-
-위 명령은 견적뿐이다. 별도 승인 후 같은 명령에 `--approve-cost --approve-transmission --budget-usd 승인액 --approval-id 새승인ID`를 붙인다.
-검색식 검토·재개는 8절과 같다. 해시와 cutoff를 고정하고 세 역할의 분석과 최종 검토를 마치면 BLIND_RESULT_SEALED로 봉인한다.
+`visible_fact_count`, `measurement_count`, `withheld_fact_count`, `network_calls_made: 0`을 확인한다. 보이는 사실 중 직접 관찰이 실제로 포함됐는지 JSON에서 확인한다.
+실자료 실행 전 미리보기 해시, 실제 전송 필드, Codex 시도 상한을 제시해 새 승인을 받는다.
+새 전송 승인 뒤에는 `$BlindArgs`에 `--expected-blind-input-sha256 승인해시 --codex-calls 승인상한 --approve-transmission --approval-id 새승인ID`를 붙여 실행한다.
+전송 직전 입력이 검수 해시와 일치하는지 확인한다. 미리보기에는 외부 호출 뒤 생성되는 검색식과 문헌 결과가 포함되지 않는다.
+`literature search-plan blind-001 --store $Store`에서 검색식을 비식별 검수하고 별도 승인을 받는다. 승인 뒤 `resume blind-001 --backend codex --codex-calls 승인상한 --approve-transmission --approve-search --store $Store`로 재개한다. 최초 승인과 같은 시도 상한을 사용한다. 해시와 자료 기준 시점을 고정하고 세 역할의 독립된 첫 판단과 최종 검토를 마치면 `BLIND_RESULT_SEALED`로 봉인한다.
 가림 mode의 문장 일치 검사는 완전한 의미적 비식별/가림 보장을 뜻하지 않으므로 입력 분류의 사람 검수가 필요하다.
 
 ```powershell
@@ -496,7 +506,7 @@ JSON 이스케이프 해석은 최대 16겹이며 더 깊으면 미승인 입력
 
 봉인 전이면 거부한다. 봉인 후에는 비교 입력 경로와 별도 AI 비교 견적만 제공한다.
 비교 AI 호출은 별도 비용·전송 승인 후 `--approve-cost --approve-transmission --budget-usd 승인액 --approval-id 새비교승인ID`로 실행한다.
-수동 비교는 `--file`로 `{"rows":[{"clinician_fact_id":"실제 ID","ai_claim_id":"실제 ID","relationship":"INSUFFICIENT_EVIDENCE","explanation":"검수한 설명"}],"unresolved":[]}`를 제공한다.
+동일 사례의 판독문과 로컬에서 대조할 때는 `--file`로 `{"rows":[{"clinician_fact_id":"실제 ID","ai_claim_id":"실제 ID","relationship":"INSUFFICIENT_EVIDENCE","explanation":"검수한 설명"}],"unresolved":[]}`를 제공한다. 수동 비교는 외부 호출 없이 저장한다.
 양측 ID는 출력된 comparison input JSON에서 확인한다. 모르는 ID·다른 run·다른 사례는 거부한다.
 AGREEMENT/CONFLICT/ASSUMPTION_DIFFERENCE/TIME_DIFFERENCE/INSUFFICIENT_EVIDENCE를 구분하고 정확도 점수는 만들지 않는다.
 결과는 `comparisons/results/`에 새로 저장하며 원래 보고서·봉인 결과를 바꾸지 않는다.

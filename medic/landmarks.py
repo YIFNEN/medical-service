@@ -183,24 +183,27 @@ def _load_packet(root, path, expected=None):
     return packet, digest, rendered
 
 
+def _map_point(image, location):
+    x, y = round(location.x * (image['width'] - 1)), round(location.y * (image['height'] - 1))
+    rows, cols = image['native_shape']
+    r = (2 * y + 1) * rows // (2 * image['height'])
+    c = (2 * x + 1) * cols // (2 * image['width'])
+    if image['flip_rows']:
+        r = rows - 1 - r
+    if image['flip_columns']:
+        c = cols - 1 - c
+    ijk = [0, 0, 0]
+    ijk[image['fixed_axis']], ijk[image['row_axis']], ijk[image['column_axis']] = image['fixed_index'], r, c
+    return [x, y], ijk
+
+
 def map_points(packet, reply):
     if reply.status == 'ABSTAIN':
         return None
     image, = (i for i in packet['images'] if i['image_id'] == reply.image_id)
-    points, pixels = [], []
-    for location in (reply.anterior, reply.posterior):
-        x, y = round(location.x * (image['width'] - 1)), round(location.y * (image['height'] - 1))
-        rows, cols = image['native_shape']
-        r = (2 * y + 1) * rows // (2 * image['height'])
-        c = (2 * x + 1) * cols // (2 * image['width'])
-        if image['flip_rows']:
-            r = rows - 1 - r
-        if image['flip_columns']:
-            c = cols - 1 - c
-        ijk = [0, 0, 0]
-        ijk[image['fixed_axis']], ijk[image['row_axis']], ijk[image['column_axis']] = image['fixed_index'], r, c
-        points.append(voxel_to_lps(packet['geometry'], ijk))
-        pixels.append([x, y])
+    samples = [_map_point(image, point) for point in (reply.anterior, reply.posterior)]
+    pixels = [pixel for pixel, _ in samples]
+    points = [voxel_to_lps(packet['geometry'], ijk) for _, ijk in samples]
     if np.allclose(points[0], points[1], atol=1e-8, rtol=0):
         raise ValueError('candidate points collapse to the same voxel')
     measured = measure_series(dict(measurement_eligible=True, geometry=packet['geometry'],
@@ -247,7 +250,11 @@ def _candidate_ledger(root, digest):
 
 def load_candidate(root, path):
     root = _store(root)
-    result, digest = _read_artifact(_inside(root, path))
+    path = _inside(root, path)
+    result, digest = _read_artifact(path)
+    from .landmark_recovery import RECOVERED_VERSION, load_recovered
+    if result.get('version') == RECOVERED_VERSION:
+        return load_recovered(root, path, result, digest)
     packet, input_hash, _ = _load_packet(root, result['input_path'])
     ledger = _candidate_ledger(root, input_hash)
     if (result['input_sha256'] != input_hash or result['case_id'] != packet['case_id']

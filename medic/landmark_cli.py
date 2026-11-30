@@ -9,8 +9,12 @@ from .image_pilot import _save_pilot_json, _store
 from .landmarks import analyze, load_candidate, prepare
 
 
+LANDMARK_ACTIONS = ('prepare-landmarks', 'analyze-landmarks', 'recover-landmarks',
+                    'launch-landmarks', 'inspect-landmarks')
+
+
 def register(dicom):
-    for action in ('prepare-landmarks', 'analyze-landmarks', 'launch-landmarks', 'inspect-landmarks'):
+    for action in LANDMARK_ACTIONS:
         parser = dicom.add_parser(action)
         parser.add_argument('--store', type=Path, default=Path('.medic'))
         if action == 'prepare-landmarks':
@@ -23,6 +27,10 @@ def register(dicom):
             parser.add_argument('--reviewer', required=True)
             parser.add_argument('--codex-calls', type=int, choices=(1,), required=True)
             parser.add_argument('--approve-transmission', action='store_true')
+        elif action == 'recover-landmarks':
+            parser.add_argument('--legacy-dir', type=Path, required=True)
+            parser.add_argument('--legacy-scope-sha256', required=True)
+            parser.add_argument('--input', type=Path, required=True)
         else:
             parser.add_argument('--candidate', type=Path, required=True)
             if action == 'launch-landmarks':
@@ -31,7 +39,7 @@ def register(dicom):
 
 
 def execute(args):
-    if args.command != 'dicom' or args.action not in ('prepare-landmarks', 'analyze-landmarks', 'launch-landmarks', 'inspect-landmarks'):
+    if args.command != 'dicom' or args.action not in LANDMARK_ACTIONS:
         return None
     root = _store(args.store)
     if args.action == 'prepare-landmarks':
@@ -44,6 +52,9 @@ def execute(args):
         registry = ModelRegistry.for_cli()
         return 0, analyze(root, args.input, args.input_sha256, args.reviewer, registry,
                           build_live_gateways(registry, backend='codex')['openai'])
+    if args.action == 'recover-landmarks':
+        from .landmark_recovery import recover
+        return 0, recover(root, args.legacy_dir, args.legacy_scope_sha256, args.input)
     candidate = load_candidate(root, args.candidate)
     if args.action == 'inspect-landmarks':
         return 0, candidate
