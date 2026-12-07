@@ -488,7 +488,18 @@ $BlindArgs = @('deliberate', $Case, '--backend', 'codex', '--preset', 'pilot',
 실자료 실행 전 미리보기 해시, 실제 전송 필드, Codex 시도 상한을 제시해 새 승인을 받는다.
 새 전송 승인 뒤에는 `$BlindArgs`에 `--expected-blind-input-sha256 승인해시 --codex-calls 승인상한 --approve-transmission --approval-id 새승인ID`를 붙여 실행한다.
 전송 직전 입력이 검수 해시와 일치하는지 확인한다. 미리보기에는 외부 호출 뒤 생성되는 검색식과 문헌 결과가 포함되지 않는다.
-`literature search-plan blind-001 --store $Store`에서 검색식을 비식별 검수하고 별도 승인을 받는다. 승인 뒤 `resume blind-001 --backend codex --codex-calls 승인상한 --approve-transmission --approve-search --store $Store`로 재개한다. 최초 승인과 같은 시도 상한을 사용한다. 해시와 자료 기준 시점을 고정하고 세 역할의 독립된 첫 판단과 최종 검토를 마치면 `BLIND_RESULT_SEALED`로 봉인한다.
+`literature search-plan blind-001 --store $Store`에서 검색식을 비식별 검수하고 별도 승인을 받는다. 서비스명과 주제 라벨이 붙은 행은 검수한 검색식 본문만 골라 `{"queries":[...]}` 형태의 파일로 저장한다. `$SearchFile`에 그 파일 경로를 지정하고, 승인할 검색식의 정규 JSON SHA-256을 `$SearchHash`에 넣어 미리보기와 재개에 함께 사용한다.
+
+```powershell
+$SearchHash = & $Python -X utf8 -c 'import sys; from medic.extended_cli import read_json; from medic.ledger import canonical_json_bytes, sha256_digest; print(sha256_digest(canonical_json_bytes(read_json(sys.argv[1]))))' $SearchFile
+& $Python -X utf8 -m medic literature search-plan blind-001 --store $Store `
+  --reviewed-search-file $SearchFile --expected-search-review-sha256 $SearchHash
+& $Python -X utf8 -m medic resume blind-001 --backend codex --codex-calls $ApprovedCap `
+  --approve-transmission --approve-search --store $Store `
+  --reviewed-search-file $SearchFile --expected-search-review-sha256 $SearchHash
+```
+
+첫 명령은 `reviewed_search.queries`와 원안·검수안 해시를 확인하는 로컬 미리보기다. 검색 승인 뒤 두 번째 명령을 실행한다. 재개는 같은 승인 상한과 원장에 고정된 검수 검색식을 사용한다. 서비스 라벨이 없는 기존 계획은 검수 후 `--approve-search`로 재개할 수 있다. 입력과 자료 기준 시점을 고정하고 세 역할의 독립된 첫 판단과 최종 검토를 마치면 `BLIND_RESULT_SEALED`로 봉인한다.
 가림 mode의 문장 일치 검사는 완전한 의미적 비식별/가림 보장을 뜻하지 않으므로 입력 분류의 사람 검수가 필요하다.
 
 ```powershell

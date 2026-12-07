@@ -117,6 +117,8 @@ def _parser() -> argparse.ArgumentParser:
     deliberate.add_argument('--preview-blind', action='store_true', help='save the projected case input locally')
     deliberate.add_argument('--expected-blind-input-sha256', help='require the reviewed preview hash on execution')
     resume.add_argument('--approve-search', action='store_true')
+    from .reviewed_search import add_search_review_arguments
+    add_search_review_arguments(resume)
     register(subparsers)
     from .provider_checks import register as register_provider_checks
     register_provider_checks(subparsers)
@@ -629,12 +631,21 @@ def main(argv: Sequence[str] | None = None) -> int:
                        if r['kind'] in {'WORKFLOW_CREATED', 'RESEARCH_RUN_CREATED'} and 'estimate' in r['payload']), None)
         if pinned is not None and args.backend is not None and args.backend != pinned.get('backend', 'api'):
             raise ValueError('run backend is pinned; create a new run to change it')
+        from .reviewed_search import read_search_review, resolve_reviewed_search
+        reviewed_search = read_search_review(args)
+        workflow_manifest = next((r["payload"] for r in records if r["kind"] == "WORKFLOW_CREATED"), None)
+        if reviewed_search is not None and not workflow_manifest:
+            raise ValueError('reviewed search requires a saved research workflow')
         if any(record["kind"] == "TRIBUNAL_COMPLETED" for record in records):
+            if reviewed_search is not None:
+                resolve_reviewed_search(records, workflow_manifest['case_id'], reviewed_search,
+                                        args.expected_search_review_sha256)
             paths = _render_completed(root, TribunalService.load(root, args.run_id))
             print(json.dumps({"run_id": args.run_id, "resumed": True, "paid_calls_made": 0,
                               "reports": {key: str(path) for key, path in paths.items()}}, ensure_ascii=False))
             return 0
-        workflow_manifest = next((r["payload"] for r in records if r["kind"] == "WORKFLOW_CREATED"), None)
+        if reviewed_search is not None and (not args.approve_search or not execution_requested(args)):
+            raise PermissionError('reviewed search requires resuming a workflow with explicit search approval')
         if workflow_manifest:
             if workflow_manifest.get('prompt_version') != PROMPT_VERSION:
                 raise ValueError('run policy changed; preserve old run and create a new run')
@@ -677,6 +688,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 settings=ProcessingSettings.model_validate(workflow_manifest['processing_settings']) if workflow_manifest.get('processing_settings') else None,
                 local_papers=workflow_manifest.get('local_papers', {}), search_approved=args.approve_search,
                 reuse_search_from=workflow_manifest.get('reused_search', {}).get('run_id'),
+                reviewed_search=reviewed_search, expected_search_review_sha256=args.expected_search_review_sha256,
             )
             paths = _render_completed(root, result)
             print(json.dumps({"run_id": args.run_id, "resumed": True,

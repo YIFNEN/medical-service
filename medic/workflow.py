@@ -10,6 +10,7 @@ from .evidence_appraisal import EvidenceAppraiser
 from .ledger import AppendOnlyJsonlLedger, canonical_json_bytes, deterministic_id, sha256_digest
 from .tribunal import PROMPT_VERSION, TribunalService
 from .literature import LiteratureScreener, FullTextResolver, select_evidence
+from .reviewed_search import has_plan_label, resolve_reviewed_search
 
 
 class ResearchRunFailed(RuntimeError):
@@ -53,11 +54,13 @@ class ResearchWorkflow:
 
     def run(self, *, case_id, patient_context, question_set, estimate, run_id=None, evidence_limit=None,
             fulltext_limit=None, local_papers=None, resolver=None, search_approved=False, settings=None,
-            reuse_search_from=None):
+            reuse_search_from=None, reviewed_search=None, expected_search_review_sha256=None):
         if not estimate.approved:
             raise PermissionError("explicit cost approval is required before workflow execution")
         if any(gateway.backend != estimate.backend for gateway in self.gateways.values()):
             raise ValueError('execution backend does not match the configured gateways')
+        if (reviewed_search is not None or expected_search_review_sha256 is not None) and not search_approved:
+            raise PermissionError('explicit approval is required for a reviewed search')
         from .settings import ProcessingSettings
         requested_settings = settings
         values = (settings or ProcessingSettings()).model_dump(mode='json')
@@ -111,29 +114,40 @@ class ResearchWorkflow:
         try:
             if any(r["kind"] == "TRIBUNAL_COMPLETED" for r in ledger.records()):
                 return TribunalService.load(self.root, run_id)
-            snapshot = next((r['payload'] for r in ledger.records() if r['kind'] == 'LITERATURE_SEARCH_SNAPSHOT'), None)
-            if snapshot is None:
-                snapshot = reuse
-            queries = (tuple(snapshot['bundle']['queries']) if snapshot is not None else
-                       LiteratureSearchPlanner(self.gateways, self.registry).plan(
-                           question_set, patient_context, approved, ledger=ledger).queries)
-            if patient_context.get('analysis_input', {}).get('mode') == 'CLINICIAN_BLIND':
-                from .blinding import assert_no_leak
-                assert_no_leak(self.root, run_id, '\n'.join(queries))
-            search_key = deterministic_id('search-review', {'queries': list(queries)})
-            ledger.append_once('SEARCH_REVIEW_REQUIRED', search_key, {'queries': list(queries)})
-            if not any(r['kind'] == 'SEARCH_APPROVED' and r['natural_key'] == search_key for r in ledger.records()):
-                if not search_approved:
-                    raise PermissionError('review literature search-plan, then resume with --approve-search')
-                ledger.append_once('SEARCH_APPROVED', search_key, {'queries': list(queries)})
-            if snapshot is None:
-                evidence = self.retriever.search(queries, ledger=ledger)
-                snapshot = {'bundle': evidence.model_dump(mode='json'),
-                            'search_metadata': [r['payload'].get('search_metadata', {}) for r in ledger.records()
-                                                if r['kind'] == 'SOURCE_SEARCH_COMPLETED']}
-            else:
-                evidence = EvidenceBundle.model_validate_json(json.dumps(snapshot['bundle']))
-            ledger.append_once('LITERATURE_SEARCH_SNAPSHOT', run_id, snapshot)
+            with ledger.key_lock('search-approval', run_id):
+                records = ledger.records()
+                snapshot = next((r['payload'] for r in records if r['kind'] == 'LITERATURE_SEARCH_SNAPSHOT'), reuse)
+                review = resolve_reviewed_search(records, case_id, reviewed_search, expected_search_review_sha256)
+                if review is not None:
+                    queries = tuple(review['queries'])
+                    if reuse is not None or snapshot is not None and tuple(snapshot['bundle']['queries']) != queries:
+                        raise ValueError('reviewed search does not match the saved search scope')
+                elif snapshot is not None:
+                    queries = tuple(snapshot['bundle']['queries'])
+                else:
+                    queries = LiteratureSearchPlanner(self.gateways, self.registry).plan(
+                        question_set, patient_context, approved, ledger=ledger).queries
+                if patient_context.get('analysis_input', {}).get('mode') == 'CLINICIAN_BLIND':
+                    from .blinding import assert_no_leak
+                    assert_no_leak(self.root, run_id, '\n'.join(queries))
+                query_plan = {'queries': list(queries)}
+                search_key = deterministic_id('search-review', query_plan)
+                if review is None:
+                    ledger.append_once('SEARCH_REVIEW_REQUIRED', search_key, query_plan)
+                if not any(r['kind'] == 'SEARCH_APPROVED' and r['natural_key'] == search_key for r in records):
+                    if not search_approved:
+                        raise PermissionError('review literature search-plan, then resume with --approve-search')
+                    if review is None and snapshot is None and any(has_plan_label(q) for q in queries):
+                        raise PermissionError('labelled search plans require a reviewed search file and hash')
+                    ledger.append_once('SEARCH_APPROVED', search_key, review if review is not None else query_plan)
+                if snapshot is None:
+                    evidence = self.retriever.search(queries, ledger=ledger)
+                    snapshot = {'bundle': evidence.model_dump(mode='json'),
+                                'search_metadata': [r['payload'].get('search_metadata', {}) for r in ledger.records()
+                                                    if r['kind'] == 'SOURCE_SEARCH_COMPLETED']}
+                else:
+                    evidence = EvidenceBundle.model_validate_json(json.dumps(snapshot['bundle']))
+                ledger.append_once('LITERATURE_SEARCH_SNAPSHOT', run_id, snapshot)
             literature_gateway = self.gateways[self.registry.literature_provider]
             appraiser = EvidenceAppraiser(literature_gateway, ledger, self.registry, settings)
             screener = LiteratureScreener(literature_gateway, ledger, self.registry, settings)

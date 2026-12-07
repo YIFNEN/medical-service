@@ -6,6 +6,7 @@ from pathlib import Path
 
 from .ledger import AppendOnlyJsonlLedger, canonical_json_bytes, sha256_digest
 from .config import CostEstimate, ModelRegistry
+from .reviewed_search import add_search_review_arguments, read_search_review, resolve_reviewed_search
 
 
 def run_id(value):
@@ -154,6 +155,7 @@ def register(subparsers):
         store(parser)
     query = literature.add_parser('search-plan')
     query.add_argument('run_id')
+    add_search_review_arguments(query)
     store(query)
     compare = subparsers.add_parser('compare-runs')
     compare.add_argument('before')
@@ -292,8 +294,21 @@ def execute(args):
         from .research_contracts import EvidenceCard, QuestionSet
         ledger = AppendOnlyJsonlLedger(root / 'runs' / run_id(args.run_id) / 'ledger.jsonl')
         if args.action == 'search-plan':
-            plans = [r['payload'] for r in ledger.records() if r['kind'] == 'SEARCH_REVIEW_REQUIRED']
-            return 0, {'run_id': args.run_id, 'plans': plans, 'instruction': 'Review for identifiers before resume --approve-search.'}
+            records = ledger.records()
+            plans = [r['payload'] for r in records if r['kind'] == 'SEARCH_REVIEW_REQUIRED']
+            output = {'run_id': args.run_id, 'plans': plans,
+                      'instruction': 'Review for identifiers before resume --approve-search.'}
+            document = read_search_review(args)
+            workflow = next((r['payload'] for r in records if r['kind'] == 'WORKFLOW_CREATED'), None)
+            if document is not None and workflow is None:
+                raise ValueError('reviewed search requires a saved research workflow')
+            if workflow is not None:
+                review = resolve_reviewed_search(records, workflow['case_id'], document, args.expected_search_review_sha256)
+                if review is not None:
+                    from .blinding import assert_no_leak
+                    assert_no_leak(root, args.run_id, '\n'.join(review['queries']))
+                    output['reviewed_search'] = review
+            return 0, output
         cards = tuple(EvidenceCard.model_validate_json(json.dumps(v)) for v in read_json(args.cards))
         context = read_json(args.context) if args.context else {}
         from .settings import settings_from_args
