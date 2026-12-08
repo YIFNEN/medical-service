@@ -2,14 +2,63 @@ from datetime import UTC, datetime
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from medic.config import ModelRegistry
 from medic.evidence import EvidenceBundle, normalize_pubmed, normalize_europe_pmc
 from medic.ledger import AppendOnlyJsonlLedger
 from medic.providers import ApprovedGateway, RecordedGateway
+from medic.research_contracts import EvidenceCard
 
 
 class EvidenceAppraisalTests(unittest.TestCase):
+    def test_legacy_webpage_appraisal_reuses_a_verified_cached_quote(self):
+        from medic.evidence_appraisal import EvidenceAppraiser
+
+        source = 'An exact source sentence.'
+        card = EvidenceCard(evidence_id='legacy-page', source='GUIDELINE', title='Synthetic old guidance',
+            url='https://example.com/guidance', retrieved_at=datetime.now(UTC), study_design='guideline',
+            population='unknown', findings=(), limitations=(), access_level='WEBPAGE', source_text=source)
+        payload = {'fields': [{'field': 'findings', 'value': 'A verified sentence', 'quote': source}],
+                   'applicability': [], 'limitations': [], 'missing_fields': []}
+        with tempfile.TemporaryDirectory() as temp:
+            ledger = AppendOnlyJsonlLedger(Path(temp) / 'ledger.jsonl')
+            gateway = RecordedGateway('anthropic', 'model', [payload])
+            appraiser = EvidenceAppraiser(ApprovedGateway(gateway), ledger)
+            estimate = ModelRegistry.default().estimate_deliberation_cost(100).approve()
+            with patch('medic.evidence_appraisal._webpage_lines', return_value={}):
+                old_result = appraiser.appraise(card, {}, estimate)
+            self.assertEqual(appraiser.appraise(card, {}, estimate), old_result)
+            self.assertEqual(gateway.call_count, 1)
+
+    def test_webpage_anchor_preserves_exact_text_and_rejects_unknown_lines_before_cache(self):
+        from medic.evidence_appraisal import EvidenceAppraiser
+
+        repeated = 'A non‑breaking\u00a0space appears here.'
+        source = f'  {repeated}\n\nIntervening heading\n{repeated}\n'
+        card = EvidenceCard(evidence_id='synthetic-reference', source='GUIDELINE', title='Synthetic guidance',
+            url='https://example.com/guidance', retrieved_at=datetime.now(UTC), study_design='guideline',
+            population='unknown', findings=(), limitations=(), access_level='WEBPAGE', source_text=source)
+        valid = {'fields': [{'field': 'findings', 'value': 'A verified paragraph', 'line': 3}],
+                 'applicability': [], 'limitations': [], 'missing_fields': []}
+        invalid = {**valid, 'fields': [{**valid['fields'][0], 'line': 99}]}
+        with tempfile.TemporaryDirectory() as temp:
+            ledger = AppendOnlyJsonlLedger(Path(temp) / 'ledger.jsonl')
+            gateway = RecordedGateway('anthropic', 'model', [invalid, valid])
+            appraiser = EvidenceAppraiser(ApprovedGateway(gateway), ledger)
+            estimate = ModelRegistry.default().estimate_deliberation_cost(100).approve()
+            with self.assertRaisesRegex(ValueError, 'unknown webpage source line'):
+                appraiser.appraise(card, {}, estimate)
+            self.assertFalse(any(r['kind'] == 'PROVIDER_CALL_COMPLETED' for r in ledger.records()))
+            reviewed = appraiser.appraise(card, {}, estimate)
+            field, = reviewed.field_support
+            self.assertEqual(reviewed.analysis_scope, 'WEBPAGE')
+            self.assertEqual(field.quote, repeated)
+            self.assertEqual(field.source_start, source.rindex(repeated))
+            self.assertEqual(source[field.source_start:field.source_end], field.quote)
+            self.assertEqual(appraiser.appraise(card, {}, estimate), reviewed)
+            self.assertEqual(gateway.call_count, 2)
+
     def test_doi_bridge_deduplicates_records_with_different_available_ids(self):
         now = datetime.now(UTC)
         first = normalize_pubmed({"uid": "123", "title": "Study", "elocationid": "doi: 10.1/test"}, now)

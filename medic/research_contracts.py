@@ -63,8 +63,11 @@ class QuestionSet(StrictFrozenModel):
         )
 
 
+EvidenceFieldName = Literal["study_design", "population", "intervention", "comparator", "findings", "effect_estimates", "limitations"]
+
+
 class EvidenceFieldSupport(StrictFrozenModel):
-    field: Literal["study_design", "population", "intervention", "comparator", "findings", "effect_estimates", "limitations"]
+    field: EvidenceFieldName
     value: str
     quote: str = Field(min_length=1)
     source_start: int | None = None

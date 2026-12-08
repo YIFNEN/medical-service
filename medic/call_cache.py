@@ -8,7 +8,7 @@ from .budget import BudgetLedger, request_bound
 from .config import ModelRegistry
 
 
-def cached_generate(ledger, gateway, *, scope, validate_result=None, **kwargs):
+def cached_generate(ledger, gateway, *, scope, validate_result=None, cache_only=False, **kwargs):
     """Persist each successful paid boundary before starting the next call."""
     check_blind = None
     if ledger.path.parent.parent.name == 'runs':
@@ -39,6 +39,8 @@ def cached_generate(ledger, gateway, *, scope, validate_result=None, **kwargs):
             if validate_result:
                 validate_result(value)
             return GatewayResult(value=value, **payload["metadata"])
+        if cache_only:
+            return None
         if not estimate.approved:
             raise PermissionError('explicit cost approval is required before reservation')
         registry = getattr(gateway, 'registry', None) or ModelRegistry.default()
