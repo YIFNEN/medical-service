@@ -116,16 +116,20 @@ class EvidenceAppraiser:
                           "patient_context": patient_context}, ensure_ascii=False, sort_keys=True)
         )
         fields = []
-        lines = _webpage_lines(card.source_text) if card.access_level == 'WEBPAGE' and not card.source_passages else {}
+        unlocated_webpage = card.access_level == 'WEBPAGE' and not card.source_passages
+        recover_abstract = card.access_level == 'ABSTRACT' and self.gateway.backend == 'codex'
+        lines = _webpage_lines(card.source_text) if unlocated_webpage or recover_abstract else {}
         scope = {"version": "evidence-appraisal/2", "evidence_id": card.evidence_id,
                  "registry": self.registry.model_dump(mode="json") if self.registry else None}
-        response = cached_generate(self.ledger, self.gateway, scope=scope, cache_only=bool(lines),
+        response = cached_generate(self.ledger, self.gateway, scope=scope,
+            cache_only=bool(unlocated_webpage and lines), skip_reserved=bool(recover_abstract and lines),
             stage="EVIDENCE_APPRAISAL", prompt=prompt, output_model=EvidenceAppraisal,
             estimate=estimate, max_output_tokens=8000,
             validate_result=lambda value: fields.extend(_located_fields(card, value)))
         if response is None:
+            source_kind = 'webpage' if unlocated_webpage else 'abstract'
             anchored_prompt = (
-                'Appraise this accessed webpage using only its numbered source lines. For every field, select the '
+                f'Appraise this accessed {source_kind} using only its numbered source lines. For every field, select the '
                 'one line that directly supports the value by its integer line number. Omit fields whose value '
                 'requires combining fragments, absent content, unsupported inferences, or inaccessible documents. '
                 'List missing fields. Preserve population, indications, exclusions, qualifiers and units. '
@@ -140,7 +144,7 @@ class EvidenceAppraiser:
                 grounded = []
                 for field in value.fields:
                     if field.line not in lines:
-                        raise ValueError('unknown webpage source line in evidence appraisal')
+                        raise ValueError(f'unknown {source_kind} source line in evidence appraisal')
                     start, end = lines[field.line]
                     grounded.append(EvidenceFieldSupport(field=field.field, value=field.value,
                         quote=card.source_text[start:end], source_start=start, source_end=end))

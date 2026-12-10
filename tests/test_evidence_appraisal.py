@@ -12,6 +12,36 @@ from medic.research_contracts import EvidenceCard
 
 
 class EvidenceAppraisalTests(unittest.TestCase):
+    def test_codex_abstract_resume_uses_an_exact_anchor_after_rejected_quote(self):
+        from medic.evidence_appraisal import EvidenceAppraiser
+
+        class RecordedCodex(RecordedGateway):
+            backend = 'codex'
+
+        source = 'Some adults received followup.\nThe outcome measure was documented.'
+        card = normalize_pubmed({'uid': '123', 'title': 'Synthetic abstract', '_abstract': source}, datetime.now(UTC))
+        invalid = {'fields': [{'field': 'findings', 'value': 'An unsupported outcome', 'quote': 'Invented result'}],
+                   'applicability': [], 'limitations': [], 'missing_fields': []}
+        recovered = {**invalid, 'fields': [{'field': 'findings', 'value': 'An outcome was recorded', 'line': 2}]}
+        with tempfile.TemporaryDirectory() as temp:
+            ledger = AppendOnlyJsonlLedger(Path(temp) / 'ledger.jsonl')
+            gateway = RecordedCodex('openai', 'model', [invalid, recovered])
+            appraiser = EvidenceAppraiser(ApprovedGateway(gateway), ledger)
+            estimate = ModelRegistry.default().estimate_deliberation_cost(100).approve().model_copy(update={
+                'backend': 'codex', 'codex_calls': 2, 'transmission_approved': True})
+            with self.assertRaisesRegex(ValueError, 'quote location'):
+                appraiser.appraise(card, {}, estimate)
+            self.assertFalse(any(r['kind'] == 'PROVIDER_CALL_COMPLETED' for r in ledger.records()))
+            reviewed = appraiser.appraise(card, {}, estimate)
+            field, = reviewed.field_support
+            self.assertEqual(reviewed.analysis_scope, 'ABSTRACT')
+            self.assertEqual(field.quote, 'The outcome measure was documented.')
+            self.assertEqual(source[field.source_start:field.source_end], field.quote)
+            self.assertEqual(appraiser.appraise(card, {}, estimate), reviewed)
+            reservations = [r for r in ledger.records() if r['kind'] == 'CODEX_ATTEMPT_RESERVED']
+            self.assertEqual(len(reservations), 2)
+            self.assertEqual(gateway.call_count, 2)
+
     def test_legacy_webpage_appraisal_reuses_a_verified_cached_quote(self):
         from medic.evidence_appraisal import EvidenceAppraiser
 
