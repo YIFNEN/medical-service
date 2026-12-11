@@ -70,11 +70,16 @@ class EvidenceAppraiser:
                   for start in range(0, min(len(card.source_text), size * limit), size)]
         results, support = [], []
         for start, text in chunks[:limit]:
+            end = start + len(text)
             passages = tuple(p.model_copy(update={'start': max(p.start, start) - start,
-                'end': min(p.end, start + len(text)) - start,
-                'text': card.source_text[max(p.start, start):min(p.end, start + len(text))]})
-                for p in card.source_passages if p.start < start + len(text) and p.end > start)
-            result = self._appraise_single(card.model_copy(update={'source_text': text, 'source_passages': passages}), patient_context, estimate)
+                'end': min(p.end, end) - start, 'text': card.source_text[max(p.start, start):min(p.end, end)]})
+                for p in card.source_passages if p.start < end and p.end > start)
+            # Isolated table cells and clipped passages lack their original context.
+            recovery_spans = [(p.start - start, p.end - start) for p in card.source_passages
+                              if start <= p.start < p.end <= end and p.locator.startswith('xml:')
+                              and '/table' not in p.locator]
+            result = self._appraise_single(card.model_copy(update={'source_text': text, 'source_passages': passages}),
+                                           patient_context, estimate, fulltext_recovery_spans=recovery_spans)
             results.append(result)
             for field in result.field_support:
                 offset = start + field.source_start
@@ -99,7 +104,7 @@ class EvidenceAppraiser:
             updates['limitations'] += ('Full text only partially analyzed; unread content cannot support conclusions.',)
         return card.model_copy(update=updates)
 
-    def _appraise_single(self, card, patient_context, estimate):
+    def _appraise_single(self, card, patient_context, estimate, *, fulltext_recovery_spans=()):
         if not card.source_text or card.access_level == "CATALOG":
             return card.model_copy(update={"appraisal_status": "NO_CONTENT"})
         prompt = (
@@ -117,17 +122,21 @@ class EvidenceAppraiser:
         )
         fields = []
         unlocated_webpage = card.access_level == 'WEBPAGE' and not card.source_passages
-        recover_abstract = card.access_level == 'ABSTRACT' and self.gateway.backend == 'codex'
-        lines = _webpage_lines(card.source_text) if unlocated_webpage or recover_abstract else {}
+        recover_source = self.gateway.backend == 'codex' and (
+            card.access_level == 'ABSTRACT' or bool(fulltext_recovery_spans))
+        if recover_source and fulltext_recovery_spans:
+            lines = dict(enumerate(fulltext_recovery_spans, 1))
+        else:
+            lines = _webpage_lines(card.source_text) if unlocated_webpage or recover_source else {}
         scope = {"version": "evidence-appraisal/2", "evidence_id": card.evidence_id,
                  "registry": self.registry.model_dump(mode="json") if self.registry else None}
         response = cached_generate(self.ledger, self.gateway, scope=scope,
-            cache_only=bool(unlocated_webpage and lines), skip_reserved=bool(recover_abstract and lines),
+            cache_only=bool(unlocated_webpage and lines), skip_reserved=bool(recover_source and lines),
             stage="EVIDENCE_APPRAISAL", prompt=prompt, output_model=EvidenceAppraisal,
             estimate=estimate, max_output_tokens=8000,
             validate_result=lambda value: fields.extend(_located_fields(card, value)))
         if response is None:
-            source_kind = 'webpage' if unlocated_webpage else 'abstract'
+            source_kind = {'WEBPAGE': 'webpage', 'ABSTRACT': 'abstract', 'FULL_TEXT': 'full text'}[card.access_level]
             anchored_prompt = (
                 f'Appraise this accessed {source_kind} using only its numbered source lines. For every field, select the '
                 'one line that directly supports the value by its integer line number. Omit fields whose value '

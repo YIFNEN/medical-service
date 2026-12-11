@@ -42,6 +42,47 @@ class EvidenceAppraisalTests(unittest.TestCase):
             self.assertEqual(len(reservations), 2)
             self.assertEqual(gateway.call_count, 2)
 
+    def test_codex_fulltext_resume_anchors_to_prose_without_isolated_table_cells(self):
+        from medic.evidence_appraisal import EvidenceAppraiser
+        from medic.research_contracts import SourcePassage
+
+        class RecordedCodex(RecordedGateway):
+            backend = 'codex'
+
+        prose = 'The investigators documented the outcome for twenty participants.'
+        cell = '18'
+        source = prose + '\n' + cell
+        card = normalize_pubmed({'uid': '123', 'title': 'Synthetic full text'}, datetime.now(UTC))
+        card = card.model_copy(update={'access_level': 'FULL_TEXT', 'fulltext_status': 'ACQUIRED',
+            'source_sha256': 'sha256:' + 'a' * 64, 'source_text': source, 'source_passages': (
+                SourcePassage(locator='xml:article/body[1]/p[1]', text=prose, start=0, end=len(prose)),
+                SourcePassage(locator='xml:article/body[1]/table-wrap[1]/table[1]/td[1]', text=cell,
+                              start=len(prose) + 1, end=len(source)),
+            )})
+        invalid = {'fields': [{'field': 'findings', 'value': 'An invented outcome', 'quote': 'Invented result'}],
+                   'applicability': [], 'limitations': [], 'missing_fields': []}
+        table_only = {**invalid, 'fields': [{'field': 'findings', 'value': 'An isolated value', 'line': 2}]}
+        recovered = {**invalid, 'fields': [{'field': 'findings', 'value': 'An outcome was documented', 'line': 1}]}
+        with tempfile.TemporaryDirectory() as temp:
+            ledger = AppendOnlyJsonlLedger(Path(temp) / 'ledger.jsonl')
+            gateway = RecordedCodex('openai', 'model', [invalid, table_only, recovered])
+            appraiser = EvidenceAppraiser(ApprovedGateway(gateway), ledger)
+            estimate = ModelRegistry.default().estimate_deliberation_cost(100).approve().model_copy(update={
+                'backend': 'codex', 'codex_calls': 3, 'transmission_approved': True})
+            with self.assertRaisesRegex(ValueError, 'quote location'):
+                appraiser.appraise(card, {}, estimate)
+            with self.assertRaisesRegex(ValueError, 'unknown full text source line'):
+                appraiser.appraise(card, {}, estimate)
+            self.assertFalse(any(r['kind'] == 'PROVIDER_CALL_COMPLETED' for r in ledger.records()))
+            result = appraiser.appraise(card, {}, estimate)
+            field, = result.field_support
+            self.assertEqual(result.analysis_scope, 'FULL_TEXT')
+            self.assertEqual(field.source_locator, 'xml:article/body[1]/p[1]')
+            self.assertEqual(field.quote, prose)
+            self.assertEqual(source[field.source_start:field.source_end], prose)
+            self.assertEqual(appraiser.appraise(card, {}, estimate), result)
+            self.assertEqual(gateway.call_count, 3)
+
     def test_legacy_webpage_appraisal_reuses_a_verified_cached_quote(self):
         from medic.evidence_appraisal import EvidenceAppraiser
 

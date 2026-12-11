@@ -9,7 +9,7 @@ def test_chunk_limit_bounds_materialization_not_only_provider_calls(monkeypatch)
     card = fixtures.TribunalTests().evidence().model_copy(update={
         'source_text': 'x' * 300000, 'access_level': 'FULL_TEXT', 'fulltext_status': 'ACQUIRED'})
     appraiser = EvidenceAppraiser(None, None, settings=ProcessingSettings(fulltext_chunk_chars=1, fulltext_max_chunks=2))
-    monkeypatch.setattr(appraiser, '_appraise_single', lambda card, *a: card)
+    monkeypatch.setattr(appraiser, '_appraise_single', lambda card, *a, **kwargs: card)
     tracemalloc.start()
     result = appraiser.appraise(card, {}, None)
     _, peak = tracemalloc.get_traced_memory()
