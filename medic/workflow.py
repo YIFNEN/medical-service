@@ -164,10 +164,15 @@ class ResearchWorkflow:
                 "limit": evidence_limit, "selection_order": "decision impact, applicability, methods; not agreement",
             })
             resolver = resolver or FullTextResolver(ledger=ledger, local_papers=local_papers)
+            has_route = getattr(resolver, 'has_source_route', None)
             enriched, requested, fetch_requests = [], 0, 0
             for card in selected:
                 if card.fulltext_required or card.access_level == 'FULL_TEXT':
-                    if requested < fulltext_limit:
+                    if (fulltext_limit and card.access_level != 'FULL_TEXT'
+                            and has_route is not None and not has_route(card)):
+                        # Record why the source is unavailable without spending a retrieval target.
+                        card = resolver.fetch(card)
+                    elif requested < fulltext_limit:
                         requested += 1
                         if card.access_level != 'FULL_TEXT':
                             card = resolver.fetch(card)

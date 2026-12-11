@@ -168,6 +168,13 @@ class FullTextResolver:
         with self.ledger.key_lock('fulltext', key) if self.ledger else nullcontext():
             return self._fetch_locked(card, binding, key, retry_unavailable)
 
+    @staticmethod
+    def _source_routes(card, binding):
+        return (['LOCAL'] if binding else []) + (['PMC'] if card.pmcid else []) + (['OFFICIAL_PDF'] if card.fulltext_url else [])
+
+    def has_source_route(self, card):
+        return bool(self._source_routes(card, self.local_papers.get(card.evidence_id)))
+
     def _fetch_locked(self, card, binding, key, retry_unavailable):
         if self.ledger:
             previous = next((r for r in reversed(self.ledger.records())
@@ -184,10 +191,9 @@ class FullTextResolver:
                         'limitations': tuple(dict.fromkeys(card.limitations + cached.limitations))})
                 if not retry_unavailable:
                     return card.model_copy(update={'fulltext_status': cached.fulltext_status})
-        sources = (['LOCAL'] if binding else []) + (['PMC'] if card.pmcid else []) + (['OFFICIAL_PDF'] if card.fulltext_url else [])
         failures = []
         result = None
-        for source in sources:
+        for source in self._source_routes(card, binding):
             attempt = {'request_key': key, 'evidence_id': card.evidence_id, 'source': source}
             try:
                 data, parts, partial, unresolved = self._acquire(source, card, binding)
