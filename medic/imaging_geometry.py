@@ -31,11 +31,13 @@ def validate_geometry(frames):
     order = np.argsort(np.array(positions) @ normal)
     positions = np.array(positions)[order]
     steps = np.diff(positions, axis=0)
-    dz = float(steps[0] @ normal)
-    if dz <= 1e-6 or not np.allclose(steps, normal * dz, rtol=1e-4, atol=1e-3):
+    first_spacing = float(steps[0] @ normal)
+    if first_spacing <= 1e-6 or not np.allclose(steps, normal * first_spacing, rtol=1e-4, atol=1e-3):
         raise ValueError('duplicate, tilted, or irregular slices')
+    # Fit the accepted stack end to end so one rounded position does not set its spacing.
+    slice_spacing = float((positions[-1] - positions[0]) @ normal / len(steps))
     affine = np.eye(4)
-    affine[:3, :3] = np.column_stack((x * spacing[1], y * spacing[0], normal * dz))
+    affine[:3, :3] = np.column_stack((x * spacing[1], y * spacing[0], normal * slice_spacing))
     affine[:3, 3] = positions[0]
     return dict(affine_lps=affine.tolist(), shape=[first['columns'],first['rows'],len(frames)],
                 slice_order=order.tolist(), coordinate_system='LPS', units='mm')

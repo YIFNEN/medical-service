@@ -207,6 +207,22 @@ def test_loaded_slicer_geometry_requires_exact_reference():
         validate_loaded_geometry(g, ras, [5,4,2])
 
 
+def test_slicer_geometry_matches_stack_with_rounded_slice_positions(tmp_path):
+    from medic.imaging import inspect_inventory
+    from medic.inventory import scan
+    from medic.slicer_review import validate_loaded_geometry
+
+    first = dicom(tmp_path / 'first')
+    for index, position in enumerate((2.0005, 4.0, 6.0005, 8.0), 1):
+        dicom(tmp_path / str(index), study=first.StudyInstanceUID, series=first.SeriesInstanceUID, z=position)
+    manifest = inspect_inventory(scan(tmp_path), tmp_path / '.medic' / 'dicom')
+    series, = manifest['series']
+    assert series['measurement_eligible']
+    # Slicer derives the spacing from the end-to-end distance divided by the slice intervals.
+    slicer_affine = np.diag([-3.0, -2.0, 2.0, 1.0])
+    validate_loaded_geometry(series['geometry'], slicer_affine, [5, 4, 5])
+
+
 def test_series_uid_reused_in_different_study_is_blocked(tmp_path):
     from medic.inventory import scan
     from medic.imaging import inspect_inventory
