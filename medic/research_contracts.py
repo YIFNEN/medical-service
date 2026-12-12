@@ -147,6 +147,7 @@ class ConfirmedFactDetail(StrictFrozenModel):
     user_confirmed: bool
     fact_id: str | None = None
     scope: FactScope = Field(default_factory=FactScope)
+    event_date_omitted: bool = Field(default=False, exclude_if=lambda value: not value)
     conflict: bool = False
     confirmation_scope: Literal["SOURCE_TRANSCRIPTION_ONLY", "UNREVIEWED_EXTRACTION", "LEGACY_UNSPECIFIED", "IMAGE_OBSERVATION_REVIEWED"] = "LEGACY_UNSPECIFIED"
 

@@ -163,6 +163,8 @@ Copy-Item tests\fixtures\prototype\source-review.json $InputReview
 분류: observation / clinician_assertion / request / procedure / self_report / actual_exposure / derived_measure.
 처방·요청은 실제 노출이 아니다. actual_exposure는 시행 근거, derived_measure는 derived_from_ids가 필요하다.
 날짜는 authoring/issuance/acquisition/event 등을 구분하고 year/month/day/unknown 정밀도를 유지한다.
+검사일만 확인되는 문서에서 모델이 검사일을 손상·수술 등의 사건 날짜로도 제시할 수 있다. 이때 대화형 원문 검수에서 `/no-date 검사 당시 고정물이 보인다고 기재됨. 시술일 미기재.`처럼 명령 뒤에 검수한 문구를 입력한다. 원래 후보 ID·위치와 모델 응답을 보존하고, 검수한 문구의 `scope.event_date`를 비운다. 검사일은 `review-input`의 `dates`에서 `acquisition`으로 별도 기록한다. 이전 의미 검수가 오래된 것으로 표시되면 다시 검수한다.
+이 명령은 분류·출처·좌우를 바꾸지 않는다. 의뢰란을 판독 소견으로 잘못 분류했거나 손상일 자체가 근거 없는 후보라면 `?`로 보류한다. 같은 검수 중 다른 창에서 항목을 철회하면 필수 검수 누락을 확인하고 최신 원장으로 검수를 재개한다.
 missingness는 present/explicit_negative/not_provided/not_measured/not_assessable이다.
 정정에는 기존 event ID를 `--replaces`로 연결하고, 철회는 해당 명령의 `--withdraw EVENT_ID`를 사용한다.
 원문 문구 변경·원문 철회로 검수 참조가 오래되면 재검수를 요구하고 이전 버전을 자동 복구하지 않는다.
@@ -568,6 +570,7 @@ AGREEMENT/CONFLICT/ASSUMPTION_DIFFERENCE/TIME_DIFFERENCE/INSUFFICIENT_EVIDENCE�
 ```
 
 실행 비교는 문서 사실·근거·계측·의견의 차이다. 촬영 조건이 다르면 차이를 악화·호전으로 해석하지 않는다.
+같은 두 실행의 변경 목록은 추가 항목을 새 실행 순서로, 제거 항목을 이전 실행 순서로 표시한다. 변경 목록의 재현성과 날짜 제외·철회는 `python -m pytest -q tests/test_run_comparison.py tests/test_partial_review.py`로 확인한다.
 시험 기록에는 시각·코드 버전·명령·입출력 ID·증빙 경로·예상/실제·합격/실패/미검증·다음 행동을 기록한다.
 합성 수학 정답·기술적 Slicer 왕복·사람 기준점·실제 OpenAI 실행·임상 정확도를 별도 행으로 기록한다.
 개인 자료와 실행 산출물은 공개 저장소에 추가하지 않는다.

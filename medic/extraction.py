@@ -318,25 +318,44 @@ class ClinicalExtractionService:
         return result
 
     def saved_decisions(self, result: ExtractionResult) -> dict[str, str | None]:
+        return self._review_state(result)[0]
+
+    def _review_state(self, result: ExtractionResult) -> tuple[dict[str, str | None], set[str]]:
         saved: dict[str, str | None] = {}
+        omitted_dates: set[str] = set()
         for record in AppendOnlyJsonlLedger(self.root / "ledger.jsonl").records():
             if record["kind"] == "HIGH_IMPACT_FACTS_CONFIRMED" and record["payload"].get("case_id") == result.case_id:
-                saved.update(record["payload"]["context"].get("source_decisions", {}))
+                context = record["payload"]["context"]
+                decisions = context.get("source_decisions", {})
+                saved.update(decisions)
+                omitted_dates.difference_update(decisions)
+                omitted_dates.update(item["fact_id"] for item in context.get("fact_details", ())
+                                     if item.get("event_date_omitted"))
             elif record['kind'] == 'SOURCE_DECISION' and record['payload'].get('case_id') == result.case_id:
                 payload = record['payload']
                 if payload['withdraw']:
                     saved.pop(payload['fact_id'], None)
                 else:
                     saved[payload['fact_id']] = payload['value']
-        return saved
+                if payload['withdraw'] or payload['value'] is None:
+                    omitted_dates.discard(payload['fact_id'])
+                elif payload.get('omit_event_date'):
+                    omitted_dates.add(payload['fact_id'])
+        return saved, omitted_dates
 
-    def save_decision(self, result, fact_id, value, *, withdraw=False):
+    def save_decision(self, result, fact_id, value, *, withdraw=False, omit_event_date=False):
         if fact_id not in {fact.fact_id for fact in result.reconciliation.facts}:
             raise ValueError('unknown source fact decision')
-        AppendOnlyJsonlLedger(self.root / 'ledger.jsonl').append_once(
-            'SOURCE_DECISION', uuid.uuid4().hex,
-            {'case_id': result.case_id, 'extraction_id': result.extraction_id,
-             'fact_id': fact_id, 'value': value, 'withdraw': withdraw})
+        _validate_wording(value)
+        payload = {'case_id': result.case_id, 'extraction_id': result.extraction_id,
+                   'fact_id': fact_id, 'value': value, 'withdraw': withdraw}
+        if omit_event_date:
+            if withdraw or value is None:
+                raise ValueError('event date exclusion requires reviewed wording')
+            payload['omit_event_date'] = True
+        ledger = AppendOnlyJsonlLedger(self.root / 'ledger.jsonl')
+        with ledger.key_lock('fact-confirmation', result.case_id):
+            ledger.append_once('SOURCE_DECISION', uuid.uuid4().hex, payload)
 
     def pending_facts(self, result: ExtractionResult) -> tuple[ReconciledFact, ...]:
         saved = self.saved_decisions(result)
@@ -347,10 +366,18 @@ class ClinicalExtractionService:
         self,
         result: ExtractionResult,
         decisions: dict[str, str | None],
+        *,
+        omit_event_date_ids: set[str] | frozenset[str] = frozenset(),
     ) -> dict[str, object]:
+        ledger = AppendOnlyJsonlLedger(self.root / "ledger.jsonl")
+        with ledger.key_lock('fact-confirmation', result.case_id):
+            return self._confirm_locked(ledger, result, decisions, omit_event_date_ids)
+
+    def _confirm_locked(self, ledger, result, decisions, omit_event_date_ids):
         facts = result.reconciliation.facts
-        normalized = {key: value for key, value in self.saved_decisions(result).items()
-                      if key in {fact.fact_id for fact in facts}}
+        fact_ids = {fact.fact_id for fact in facts}
+        saved, omitted_dates = self._review_state(result)
+        normalized = {key: value for key, value in saved.items() if key in fact_ids}
         for key, value in decisions.items():
             matches = [fact for fact in facts if fact.fact_id == key or fact.fact_key == key]
             if len(matches) > 1:
@@ -358,6 +385,13 @@ class ClinicalExtractionService:
             if not matches:
                 raise ValueError("unknown source fact decision")
             normalized[matches[0].fact_id] = value
+        for value in normalized.values():
+            _validate_wording(value)
+        reviewed = {key for key, value in normalized.items() if value is not None}
+        if not reviewed.issuperset(omit_event_date_ids):
+            raise ValueError("event date exclusion requires a reviewed source fact ID")
+        omitted_dates.intersection_update(reviewed)
+        omitted_dates.update(omit_event_date_ids)
         required = {fact.fact_id for fact in facts if fact.requires_user_confirmation}
         missing = required - set(normalized)
         if missing:
@@ -369,13 +403,19 @@ class ClinicalExtractionService:
             if value is None:
                 uncertainties.append(f"사용자가 보류함: {fact.fact_key}")
                 continue
+            scope = fact.scope.model_dump(mode="json")
+            if fact.fact_id in omitted_dates:
+                # Keep original extraction and source ID intact. Acquisition dates
+                # belong in the separately reviewed, role-specific input dates.
+                scope["event_date"] = None
             details.append(
                 {
                     "fact_id": fact.fact_id,
                     "fact_key": fact.fact_key.value,
                     "value": value,
                     "source_locators": list(fact.source_locators),
-                    "scope": fact.scope.model_dump(mode="json"),
+                    "scope": scope,
+                    **({"event_date_omitted": True} if fact.fact_id in omitted_dates else {}),
                     "conflict": fact.conflict,
                     "user_confirmed": fact.fact_id in normalized,
                     "confirmation_scope": "SOURCE_TRANSCRIPTION_ONLY" if fact.fact_id in normalized else "UNREVIEWED_EXTRACTION",
@@ -389,14 +429,17 @@ class ClinicalExtractionService:
             "extraction_calls": [call.model_dump(mode="json") for call in result.calls],
             "source_decisions": normalized,
         }
-        ledger = AppendOnlyJsonlLedger(self.root / "ledger.jsonl")
-        with ledger.key_lock('fact-confirmation', result.case_id):
-            latest = next((record for record in reversed(ledger.records())
-                           if record['kind'] in {'HIGH_IMPACT_FACTS_CONFIRMED', 'SOURCE_DECISION'}
-                           and record['payload'].get('case_id') == result.case_id), None)
-            # Only consecutive identical confirmations are retries; A -> B -> A is an edit.
-            if (latest is None or latest['kind'] != 'HIGH_IMPACT_FACTS_CONFIRMED'
-                    or latest['payload'].get('context') != context):
-                ledger.append_once('HIGH_IMPACT_FACTS_CONFIRMED', uuid.uuid4().hex,
-                                   {'case_id': result.case_id, 'context': context})
+        latest = next((record for record in reversed(ledger.records())
+                       if record['kind'] in {'HIGH_IMPACT_FACTS_CONFIRMED', 'SOURCE_DECISION'}
+                       and record['payload'].get('case_id') == result.case_id), None)
+        # Only consecutive identical confirmations are retries; A -> B -> A is an edit.
+        if (latest is None or latest['kind'] != 'HIGH_IMPACT_FACTS_CONFIRMED'
+                or latest['payload'].get('context') != context):
+            ledger.append_once('HIGH_IMPACT_FACTS_CONFIRMED', uuid.uuid4().hex,
+                               {'case_id': result.case_id, 'context': context})
         return context
+
+
+def _validate_wording(value):
+    if value is not None and (not isinstance(value, str) or not value.strip()):
+        raise ValueError("reviewed wording must be nonempty text or null for deferral")

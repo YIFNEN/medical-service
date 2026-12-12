@@ -47,6 +47,7 @@ class AvailableFact(FrozenContract):
     # Omit an absent optional pin to preserve hashes of existing ledger events.
     # This identifies reviewed value wording, independently of raw artifact bytes.
     value_sha256: Sha256 | None = Field(default=None, exclude_if=lambda value: value is None)
+    event_date_omitted: bool = Field(default=False, strict=True, exclude_if=lambda value: not value)
 
 
 class AvailableContext(FrozenContract):
@@ -378,7 +379,8 @@ def _current_value_hashes(case_id: str, context: dict) -> dict[str, list[str | N
     return hashes
 
 
-def _stale_references(event: ContextEvent, current: dict[str, list[str | None]]) -> list[dict[str, str]]:
+def _stale_references(event: ContextEvent, current: dict[str, list[str | None]],
+                      omitted_dates: set[str]) -> list[dict[str, str]]:
     reasons = []
     for pinned in event.available_facts:
         values = current.get(pinned.fact_id, [])
@@ -393,6 +395,8 @@ def _stale_references(event: ContextEvent, current: dict[str, list[str | None]])
             reason = "CURRENT_VALUE_UNAVAILABLE"
         elif pinned.value_sha256 != values[0]:
             reason = "VALUE_CHANGED"
+        elif pinned.event_date_omitted != (pinned.fact_id in omitted_dates):
+            reason = "EVENT_DATE_SCOPE_CHANGED"
         if reason:
             reasons.append({"fact_id": pinned.fact_id, "reason": reason})
     return reasons
@@ -420,6 +424,8 @@ def enrich_context(ledger: AppendOnlyJsonlLedger, case_id: str, context: dict) -
     projection = CaseContextService(ledger).status(case_id)
     runtime = projection.model_dump(mode="json")
     current = _current_value_hashes(case_id, result)
+    omitted_dates = {item["fact_id"] for item in result.get("fact_details", ())
+                     if item.get("event_date_omitted") and item.get("fact_id") in current}
     patient = projection.profile.profile.patient_id if projection.profile else None
     identities = {}
     for item in result.get('fact_details', ()):
@@ -436,7 +442,7 @@ def enrich_context(ledger: AppendOnlyJsonlLedger, case_id: str, context: dict) -
             if (patient and identity and patient != identity) or (identities.get(fact.fact_id) and identity and identities[fact.fact_id] != identity):
                 conflicts.add(fact.fact_id)
     stale = {event.event_id: reasons for event in projection.review_inputs
-             if (reasons := _stale_references(event, current))}
+             if (reasons := _stale_references(event, current, omitted_dates))}
     for event in projection.review_inputs:
         for fact in event.available_facts:
             if fact.fact_id in conflicts:
@@ -448,7 +454,7 @@ def enrich_context(ledger: AppendOnlyJsonlLedger, case_id: str, context: dict) -
                                 if event.event_id not in stale]
     runtime["stale_input_review_ids"] = list(stale)
     runtime["stale_input_review_reasons"] = stale
-    profile_reasons = _stale_references(projection.profile, current) if projection.profile else []
+    profile_reasons = _stale_references(projection.profile, current, omitted_dates) if projection.profile else []
     if projection.profile:
         profile_reasons += [{'fact_id': f.fact_id, 'reason': 'PATIENT_ID_CONFLICT'} for f in projection.profile.available_facts if f.fact_id in conflicts]
     runtime["profile_stale"] = bool(profile_reasons)

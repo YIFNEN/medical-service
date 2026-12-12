@@ -313,6 +313,9 @@ def _latest_context(ledger: AppendOnlyJsonlLedger, case_id: str) -> dict[str, An
                 uncertainties.append(f'Source review withdrawn or deferred: {key}')
             elif key in facts_by_key:
                 facts_by_key[key] = {**facts_by_key[key], 'value': decision['value']}
+                if decision.get('omit_event_date'):
+                    facts_by_key[key]['scope'] = {**(facts_by_key[key].get('scope') or {}), 'event_date': None}
+                    facts_by_key[key]['event_date_omitted'] = True
             continue
         if record['kind'] == 'IMAGE_OBSERVATIONS_REVIEWED' and record['payload'].get('case_id') == case_id:
             found = True
@@ -386,17 +389,23 @@ def _latest_context(ledger: AppendOnlyJsonlLedger, case_id: str) -> dict[str, An
 
 
 def _interactive_review(service: ClinicalExtractionService, extraction: ExtractionResult) -> dict[str, object]:
-    decisions: dict[str, str | None] = {}
     for fact in service.pending_facts(extraction):
         prompt = (
             f"[{fact.fact_key}] 제안값={fact.proposed_value!r} / 근거={', '.join(fact.source_locators)}\n"
             f"문맥={fact.scope.model_dump(exclude_none=True)}\n"
-            "문서 기재 내용 검수 (의학적 사실 확정 아님): Enter=원문 일치, 새 값=정정, ?=보류: "
+            "문서 기재 내용 검수 (의학적 사실 확정 아님): Enter=원문 일치, 새 값=정정, "
+            "/no-date 정정문구=사건 날짜 제외, ?=보류: "
         )
         answer = input(prompt).strip()
-        decisions[fact.fact_id] = None if answer == "?" else answer or fact.proposed_value
-        service.save_decision(extraction, fact.fact_id, decisions[fact.fact_id])
-    return service.confirm(extraction, decisions)
+        omit_date = answer.split(maxsplit=1)[:1] == ['/no-date']
+        if omit_date:
+            answer = answer.removeprefix('/no-date').strip()
+            if not answer or answer == '?':
+                raise ValueError('/no-date requires reviewed wording')
+        value = None if answer == "?" else answer or fact.proposed_value
+        service.save_decision(extraction, fact.fact_id, value, omit_event_date=omit_date)
+    # Another reviewer may have withdrawn a saved decision during a later prompt.
+    return service.confirm(extraction, {})
 
 
 def _render_completed(root: Path, result: TribunalResult, output: Path | None = None):

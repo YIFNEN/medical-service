@@ -134,6 +134,7 @@ def _reviewed_facts(ledger, case_id):
             kind = None
         fact = AvailableFact(fact_id=item["fact_id"], context=_identity(case_id, *scopes, scope, item),
                              source_kind=kind, content_hash=item.get("content_hash"),
+                             event_date_omitted=item.get("event_date_omitted", False),
                              value_sha256=sha256_digest(canonical_json_bytes(item["value"]))
                              if "value" in item else None)
         if fact.fact_id in known:
@@ -173,9 +174,7 @@ def _available_facts(ledger, case_id, context_path):
             if any(getattr(overlay, field) is not None and getattr(overlay, field) != getattr(actual, field)
                    for field in ("source_kind", "content_hash", "value_sha256")):
                 raise ValueError("supplied context cannot override source metadata")
-            known[overlay.fact_id] = AvailableFact(fact_id=actual.fact_id,
-                context=FactContext.model_validate(identity), source_kind=actual.source_kind,
-                content_hash=actual.content_hash, value_sha256=actual.value_sha256)
+            known[overlay.fact_id] = actual.model_copy(update={"context": FactContext.model_validate(identity)})
     return tuple(known[key] for key in sorted(known))
 
 

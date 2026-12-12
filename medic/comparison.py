@@ -10,7 +10,10 @@ def compare_results(before, after, *, search_snapshots=(None, None)):
     def changes(old, new):
         a = {identity(item): item for item in old}
         b = {identity(item): item for item in new}
-        return {'added': [b[k] for k in b.keys() - a.keys()], 'removed': [a[k] for k in a.keys() - b.keys()]}
+        return {
+            'added': [item for key, item in b.items() if key not in a],
+            'removed': [item for key, item in a.items() if key not in b],
+        }
     def evidence(result):
         return [{'evidence_id': c.evidence_id, 'source_sha256': c.source_sha256,
                  'analysis_scope': c.analysis_scope, 'fulltext_status': c.fulltext_status,
