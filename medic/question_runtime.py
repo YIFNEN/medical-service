@@ -1,6 +1,7 @@
 """Freeze per-run question scopes and validate generated claims independently."""
 from .questions import AvailableReferences, CaseQuestionService, evaluate_questions, validate_question_claims
 from .ledger import deterministic_id
+from .record_scope import record_bindings
 
 
 def available_references(context, cards=()):
@@ -11,6 +12,7 @@ def available_references(context, cards=()):
         for m in review.get('measurements', ()) if m.get('fact_id'))
     blocked = frozenset(context.get('case_context', {}).get('ineligible_fact_ids', ()))
     return AvailableReferences(fact_ids=facts - blocked, measurement_ids=measurements - blocked,
+                               record_bindings=record_bindings(context, facts - blocked, measurements - blocked),
                                evidence_ids=frozenset(c.evidence_id for c in cards))
 
 

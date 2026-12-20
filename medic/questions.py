@@ -43,6 +43,7 @@ from pydantic import ConfigDict, Field, JsonValue, StringConstraints, field_seri
 from .contracts import deep_freeze
 from .ledger import AppendOnlyJsonlLedger, canonical_json_bytes, deterministic_id
 from .model_base import StrictFrozenModel
+from .record_scope import RecordBinding, RecordScope, scope_reasons
 
 
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
@@ -60,6 +61,15 @@ class AvailableReferences(StrictFrozenModel):
     fact_ids: frozenset[Identifier] = frozenset()
     measurement_ids: frozenset[Identifier] = frozenset()
     evidence_ids: frozenset[Identifier] = frozenset()
+    record_bindings: tuple[RecordBinding, ...] = Field(default=(), exclude_if=lambda v: not v)
+
+    @model_validator(mode="after")
+    def unique_bindings(self):
+        keys = {(row.kind, row.reference_id) for row in self.record_bindings}
+        if len(keys) != len(self.record_bindings) or any(
+                fid not in getattr(self, kind + "_ids") for kind, fid in keys):
+            raise ValueError("bindings require unique available references")
+        return self
 
     @field_serializer("fact_ids", "measurement_ids", "evidence_ids", when_used="json")
     def sorted_ids(self, value):
@@ -103,6 +113,7 @@ class QuestionContract(QuestionScenario):
     allowed_fact_ids: tuple[Identifier, ...] = ()
     allowed_measurement_ids: tuple[Identifier, ...] = ()
     allowed_evidence_ids: tuple[Identifier, ...] = ()
+    record_scope: RecordScope | None = Field(default=None, exclude_if=lambda v: v is None)
 
     @model_validator(mode="after")
     def unique_allowed_ids(self):
@@ -229,6 +240,8 @@ def _reference_reasons(citations, question, available):
                 reasons.append(f"unknown_{kind}_reference:{reference}")
             elif reference not in allowed:
                 reasons.append(f"disallowed_{kind}_reference:{reference}")
+    if question is not None:
+        reasons.extend(scope_reasons(question.record_scope, citations, available.record_bindings))
     return tuple(reasons)
 
 
@@ -260,9 +273,10 @@ def evaluate_question(question: QuestionContract | dict, *, available: Available
         len(question.options) < 2 if name == "options" else not getattr(question, name)))
     if question.type == 'CURRENT_STATE' and not question.allowed_fact_ids and not question.allowed_measurement_ids:
         missing += ('observations_or_measurements',)
-    reasons = _reference_reasons(_allowed(question), None, available)
+    reasons = _reference_reasons(_allowed(question), question, available)
+    conflict = any(not r.startswith("missing_scope:") for r in reasons)
     return QuestionEvaluation(question_id=question.question_id,
-        status="CONFLICT" if reasons else "MISSING_DATA" if missing else "ANSWER",
+        status="CONFLICT" if conflict else "MISSING_DATA" if missing or reasons else "ANSWER",
         missing_fields=missing, reasons=(*reasons, *(f"missing:{name}" for name in missing)))
 
 
@@ -366,9 +380,15 @@ def validate_question_claims(questions: Iterable[QuestionContract | dict],
             # Invalid references are never permitted, including in abstentions.
             if readiness.status == "CONFLICT":
                 reasons.extend(readiness.reasons)
-            if refs or readiness.status == "CONFLICT":
+            if any(not r.startswith("missing_scope:") for r in refs) or readiness.status == "CONFLICT":
                 status = "CONFLICT"
+            elif refs and status != "CONFLICT":
+                status = "MISSING_DATA"
             elif claim.status in ("ANSWER", "CONDITIONAL"):
+                if question.record_scope and not (claim.citations.fact_ids or claim.citations.measurement_ids):
+                    reasons.append("missing_scoped_patient_citation")
+                    if status != "CONFLICT":
+                        status = "MISSING_DATA"
                 if readiness.status == "MISSING_DATA":
                     reasons.extend(readiness.reasons)
                     status = "MISSING_DATA"
@@ -462,7 +482,10 @@ def _pin_available(bundle, available):
     for reference in references:
         for kind in requested:
             requested[kind].update(getattr(reference, f"{kind}_ids"))
-    return AvailableReferences(**{f"{kind}_ids": frozenset(values & getattr(available, f"{kind}_ids"))
+    scoped = {(kind, fid) for q in bundle.questions if q.record_scope
+              for kind in ("fact", "measurement") for fid in getattr(q, f"allowed_{kind}_ids")}
+    bindings = tuple(row for row in available.record_bindings if (row.kind, row.reference_id) in scoped)
+    return AvailableReferences(record_bindings=bindings, **{f"{kind}_ids": frozenset(values & getattr(available, f"{kind}_ids"))
         for kind, values in requested.items()})
 
 
@@ -590,7 +613,7 @@ def _reviewed_references(ledger, case_id):
     from .question_runtime import available_references
     refs = available_references(context)
     evidence = frozenset(item["evidence_id"] for item in context.get("evidence_cards", ()) if item.get("evidence_id"))
-    return AvailableReferences(fact_ids=refs.fact_ids, measurement_ids=refs.measurement_ids, evidence_ids=evidence)
+    return refs.model_copy(update={"evidence_ids": evidence})
 
 
 def _summary(projection):

@@ -102,10 +102,10 @@ def _verified_fulltext_field(card, field):
     return False
 
 
-def _proposal_audit_outside_scope(audit, proposal):
-    return (set(audit.evidence_ids) - set(proposal.citations.evidence_ids)
-            or set(audit.patient_fact_ids) - set((*proposal.citations.fact_ids,
-                                                *proposal.citations.measurement_ids)))
+def _audit_outside_scope(audit, item):
+    return (set(audit.evidence_ids) - set(item.citations.evidence_ids)
+            or set(audit.patient_fact_ids) - set((*item.citations.fact_ids,
+                                                *item.citations.measurement_ids)))
 
 
 def ground_synthesis(synthesis, reviews, evidence, patient):
@@ -175,7 +175,7 @@ def ground_synthesis(synthesis, reviews, evidence, patient):
                 objections[item['claim_id']].extend(reasons)
                 for review in reviews:
                     audit = next(a for a in review.claim_reviews if a.claim_id == item['claim_id'])
-                    if _proposal_audit_outside_scope(audit, proposal):
+                    if _audit_outside_scope(audit, proposal):
                         objections[item['claim_id']].append('additional test audit uses references outside declared question-scoped citations')
     if questions or synthesis.question_claims:
         from .question_runtime import available_references
@@ -184,6 +184,12 @@ def ground_synthesis(synthesis, reviews, evidence, patient):
             available=available_references(patient, evidence))
         for index, result in enumerate(results):
             claim = next(c for c in claims if c['location'] == f'question_claims.{index}.text')
+            question = questions_by_id.get(result.question_id)
+            if question and question.record_scope and any(
+                    _audit_outside_scope(audit, synthesis.question_claims[index])
+                    for review in reviews for audit in review.claim_reviews if audit.claim_id == claim['claim_id']):
+                objections[claim['claim_id']].append('audit outside declared record-scoped citations')
+                statuses[claim['claim_id']] = 'CONFLICT'
             if not result.accepted:
                 objections[claim['claim_id']].extend(result.reasons)
                 priority = {'MISSING_DATA': 0, 'CONFLICT': 1, 'OUT_OF_SCOPE': 2, 'SYSTEM_FAILURE': 3}
@@ -280,7 +286,7 @@ def ground_synthesis(synthesis, reviews, evidence, patient):
                 if item['location'].startswith(f'conditional_actions.{index}.'):
                     for review in reviews:
                         audit = next(a for a in review.claim_reviews if a.claim_id == item['claim_id'])
-                        if _proposal_audit_outside_scope(audit, linked[0]):
+                        if _audit_outside_scope(audit, linked[0]):
                             objections[item['claim_id']].append('test action audit uses references outside linked proposal citations')
     payload = synthesis.model_dump(mode="json")
     withheld = []
